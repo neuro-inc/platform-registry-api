@@ -29,10 +29,15 @@ from aiohttp.web import (
     StreamResponse,
     json_response,
 )
-from aiohttp_security import check_authorized, check_permission, permits
+from aiohttp_security import (
+    check_authorized,
+    check_permission,
+    permits,
+    setup as setup_aiohttp_security,
+)
 from neuro_admin_client import AdminClient, ProjectUser, User as AdminUser
 from neuro_auth_client import AuthClient, Permission, User
-from neuro_auth_client.security import AuthScheme, setup_security
+from neuro_auth_client.security import AuthPolicy, AuthScheme, IdentityPolicy
 from neuro_logging import (
     init_logging,
     setup_sentry,
@@ -331,6 +336,20 @@ async def add_version_to_header(request: Request, response: StreamResponse) -> N
     response.headers["X-Service-Version"] = f"platform-registry-api/{package_version}"
 
 
+class StrictAuthPolicy(AuthPolicy):
+    def get_user_name_from_identity(self, identity: str | None) -> str | None:
+        name = super().get_user_name_from_identity(identity)
+        return name if isinstance(name, str) else None
+
+
+def setup_security(app: aiohttp.web.Application, auth_client: AuthClient) -> None:
+    identity_policy = IdentityPolicy(
+        auth_scheme=AuthScheme.BASIC,
+        default_identity="user" if auth_client.is_anonymous_access_allowed else None,
+    )
+    setup_aiohttp_security(app, identity_policy, StrictAuthPolicy(auth_client))
+
+
 async def create_app(config: Config) -> aiohttp.web.Application:
     app = aiohttp.web.Application()
 
@@ -356,9 +375,7 @@ async def create_app(config: Config) -> aiohttp.web.Application:
                 )
             )
 
-            await setup_security(
-                app=app, auth_client=auth_client, auth_scheme=AuthScheme.BASIC
-            )
+            setup_security(app, auth_client)
 
             upstream_client = await exit_stack.enter_async_context(
                 UpstreamV2ApiClient(config=config.upstream_registry)

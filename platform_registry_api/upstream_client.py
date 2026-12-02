@@ -6,7 +6,7 @@ from types import TracebackType
 from typing import Self
 
 import aiohttp
-from aiohttp.web import Request, StreamResponse
+from aiohttp.web import HTTPBadRequest, Request, StreamResponse
 from multidict import MultiDict
 from yarl import URL
 
@@ -321,6 +321,11 @@ class UpstreamV2ApiClient:
         repo = request.match_info["repo"]
         path_suffix = request.match_info["path_suffix"]
 
+        try:
+            request_origin = request.url.origin()
+        except ValueError as exc:
+            raise HTTPBadRequest(text="Invalid forwarded host") from exc
+
         headers = request.headers.copy()
         for name in PROXY_STRIP_REQUEST_HEADERS:
             headers.popall(name, None)
@@ -354,7 +359,7 @@ class UpstreamV2ApiClient:
                 location_url = URL(response_headers["Location"])
                 if location_url.host:
                     response_headers["Location"] = str(
-                        request.url.origin().join(location_url.relative())
+                        request_origin.join(location_url.relative())
                     )
                 else:
                     response_headers["Location"] = str(self._url.join(location_url))
