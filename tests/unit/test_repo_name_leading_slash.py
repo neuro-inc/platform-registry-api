@@ -348,3 +348,108 @@ class TestRepoNameLeadingSlash:
             assert resp.status == 404
 
         assert upstream.requests == []
+
+    @pytest.mark.parametrize(
+        "content_type",
+        ["application/x-www-form-urlencoded", "multipart/form-data; boundary=x"],
+    )
+    @pytest.mark.parametrize("path", ["uploads", "uploads/", "uploads%3Fx=1"])
+    async def test_form_body_on_upload_start_is_refused(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        content_type: str,
+        path: str,
+    ) -> None:
+        url = URL(f"/v2/org/project/img/blobs/{path}", encoded=True)
+
+        async with client.post(
+            url,
+            data=b"mount=sha256:abc&from=testproject/org/other/img",
+            headers={"Content-Type": content_type},
+        ) as resp:
+            assert resp.status == 400
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["UNSUPPORTED"]
+        assert upstream.requests == []
+
+    @pytest.mark.parametrize(
+        ("content_type", "data"),
+        [
+            (None, None),
+            ("application/octet-stream", b"blob"),
+            ("application/json", b"{}"),
+        ],
+    )
+    async def test_non_form_upload_start_is_proxied(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        content_type: str | None,
+        data: bytes | None,
+    ) -> None:
+        headers = {"Content-Type": content_type} if content_type else {}
+
+        async with client.post(
+            "/v2/org/project/img/blobs/uploads/?digest=sha256:abc",
+            data=data,
+            headers=headers,
+        ) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == [
+            "/v2/testproject/org/project/img/blobs/uploads/?digest=sha256:abc"
+        ]
+
+    async def test_form_body_on_chunk_patch_is_proxied(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+    ) -> None:
+        async with client.patch(
+            "/v2/org/project/img/blobs/uploads/uuid",
+            data=b"chunk",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        ) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == [
+            "/v2/testproject/org/project/img/blobs/uploads/uuid"
+        ]
+
+    async def test_mount_on_non_upload_is_dropped_when_source_readable(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+    ) -> None:
+        url = "/v2/org/project/img/manifests/latest?mount=sha256:abc&from=org/other/img"
+
+        async with client.get(url) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == ["/v2/testproject/org/project/img/manifests/latest"]
+
+    async def test_mount_is_forwarded_when_proxy_path_is_upload_and_source_readable(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+    ) -> None:
+        url = URL(
+            "/v2/org/project/img/blobs/uploads%3Fx=1"
+            "?mount=sha256:abc&from=org/other/img",
+            encoded=True,
+        )
+
+        async with client.post(url) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == [
+            "/v2/testproject/org/project/img/blobs/uploads"
+            "?mount=sha256:abc&from=testproject/org/other/img"
+        ]
+        assert authorization.checked == [
+            "image://test-cluster/org/project/img",
+            "image://test-cluster/org/other/img",
+        ]

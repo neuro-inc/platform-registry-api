@@ -52,6 +52,10 @@ from .upstream_client import UpstreamApiException, UpstreamV2ApiClient
 logger = logging.getLogger(__name__)
 
 UPLOAD_PATH_RE = re.compile(r"blobs/uploads(/[^/]*)?")
+UPLOAD_START_PATH_RE = re.compile(r"blobs/uploads/?")
+FORM_CONTENT_TYPES = frozenset(
+    {"application/x-www-form-urlencoded", "multipart/form-data"}
+)
 
 
 V2_APP: AppKey[Application] = AppKey("v2_app")
@@ -191,6 +195,20 @@ class V2Handler:
             },
         )
 
+    def _form_upload_start_response(self) -> Response:
+        return json_response(
+            status=400,
+            data={
+                "errors": [
+                    {
+                        "code": "UNSUPPORTED",
+                        "message": "Form body is not supported on upload start",
+                        "detail": None,
+                    }
+                ]
+            },
+        )
+
     def _is_invalid_repo_name(self, repo: str) -> bool:
         return repo.startswith("/") or self._upstream_client._registry_repo_name(
             repo
@@ -220,7 +238,8 @@ class V2Handler:
         path_suffix = request.match_info["path_suffix"]
         if self._is_invalid_repo_name(repo):
             return self._invalid_repo_name_response(repo)
-        is_upload = UPLOAD_PATH_RE.fullmatch(URL(path_suffix).path) is not None
+        upstream_suffix_path = URL(path_suffix).path
+        is_upload = UPLOAD_PATH_RE.fullmatch(upstream_suffix_path) is not None
         mounted_repos = request.query.getall("from", [])
         invalid_mounted_repo = next(
             (m for m in mounted_repos if self._is_invalid_repo_name(m)), None
@@ -234,6 +253,13 @@ class V2Handler:
             action="read" if self._is_pull_request(request) else "write",
         )
         await self._check_user_permissions(request, [permission])
+
+        if (
+            request.method == METH_POST
+            and UPLOAD_START_PATH_RE.fullmatch(upstream_suffix_path)
+            and request.content_type in FORM_CONTENT_TYPES
+        ):
+            return self._form_upload_start_response()
 
         drop_mount = (
             not is_upload
