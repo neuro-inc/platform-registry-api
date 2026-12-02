@@ -187,10 +187,15 @@ class V2Handler:
             },
         )
 
+    def _is_invalid_repo_name(self, repo: str) -> bool:
+        return repo.startswith("/") or self._upstream_client._registry_repo_name(
+            repo
+        ).startswith("/")
+
     async def handle_repo_tags_list(self, request: Request) -> Response:
         await self._get_user_from_request(request)
         repo = request.match_info["repo"]
-        if repo.startswith("/"):
+        if self._is_invalid_repo_name(repo):
             return self._invalid_repo_name_response(repo)
 
         permission = Permission(
@@ -209,8 +214,12 @@ class V2Handler:
         await self._get_user_from_request(request)
         repo = request.match_info["repo"]
         path_suffix = request.match_info["path_suffix"]
-        if repo.startswith("/"):
+        if self._is_invalid_repo_name(repo):
             return self._invalid_repo_name_response(repo)
+        is_upload = "blobs/uploads" in path_suffix
+        mounted_repo = request.query.get("from")
+        if mounted_repo and not is_upload and self._is_invalid_repo_name(mounted_repo):
+            return self._invalid_repo_name_response(mounted_repo)
 
         registry_repo = self._upstream_client._registry_repo_name(repo)
         permission = Permission(
@@ -219,9 +228,11 @@ class V2Handler:
         )
         await self._check_user_permissions(request, [permission])
 
-        drop_mount = request.query.get("from", "").startswith("/")
-        if "blobs/uploads" in path_suffix and not drop_mount:
-            if mounted_repo := request.query.get("from"):
+        drop_mount = False
+        if is_upload and mounted_repo:
+            if self._is_invalid_repo_name(mounted_repo):
+                drop_mount = True
+            else:
                 registry_mounted_repo = self._upstream_client._registry_repo_name(
                     mounted_repo
                 )

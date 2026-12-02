@@ -42,6 +42,7 @@ class _IdentityPolicy(AbstractIdentityPolicy):
 class _AuthorizationPolicy(AbstractAuthorizationPolicy):
     def __init__(self) -> None:
         self.checked: list[str] = []
+        self.denied_actions: set[str] = set()
 
     async def authorized_userid(self, identity: str) -> str | None:
         return identity
@@ -50,7 +51,7 @@ class _AuthorizationPolicy(AbstractAuthorizationPolicy):
         self, identity: str | None, permission: Any, context: Any = None
     ) -> bool:
         self.checked.extend(p.uri for p in context)
-        return True
+        return all(p.action not in self.denied_actions for p in context)
 
 
 class _Upstream:
@@ -96,7 +97,9 @@ class TestRepoNameLeadingSlash:
             cluster_name="test-cluster",
         )
 
-        async with UpstreamV2ApiClient(config=config.upstream_registry) as upstream_client:
+        async with UpstreamV2ApiClient(
+            config=config.upstream_registry
+        ) as upstream_client:
             app = Application()
             await aiohttp_remotes.setup(app, aiohttp_remotes.XForwardedRelaxed())
             setup_security(app, _IdentityPolicy(), authorization)
@@ -115,6 +118,9 @@ class TestRepoNameLeadingSlash:
             ("GET", "//org/project/img/blobs/sha256:abc"),
             ("POST", "//org/project/img/blobs/uploads/"),
             ("GET", "///org/project/img/tags/list"),
+            ("GET", "/testproject//org/project/img/manifests/latest"),
+            ("GET", "/testproject//org/project/img/tags/list"),
+            ("POST", "/testproject//org/project/img/blobs/uploads/"),
         ],
     )
     async def test_leading_slash_is_invalid_name(
@@ -160,3 +166,48 @@ class TestRepoNameLeadingSlash:
 
         assert upstream.requests == ["/v2/testproject/org/project/img/blobs/uploads/"]
         assert authorization.checked == ["image://test-cluster/org/project/img"]
+
+    async def test_mount_from_prefixed_leading_slash_repo_starts_regular_upload(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+    ) -> None:
+        url = URL(
+            "/v2/org/project/img/blobs/uploads/"
+            "?mount=sha256:abc&from=testproject//org/other/img",
+            encoded=True,
+        )
+
+        async with client.post(url) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == ["/v2/testproject/org/project/img/blobs/uploads/"]
+
+    async def test_mount_from_leading_slash_repo_without_write_forbidden(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+    ) -> None:
+        authorization.denied_actions = {"write"}
+        url = "/v2/org/project/img/blobs/uploads/?mount=sha256:abc&from=/org/other/img"
+
+        async with client.post(url) as resp:
+            assert resp.status == 403
+
+        assert upstream.requests == []
+        assert authorization.checked == ["image://test-cluster/org/project/img"]
+
+    async def test_from_leading_slash_outside_upload_is_invalid_name(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+    ) -> None:
+        url = "/v2/org/project/img/manifests/latest?from=/org/other/img"
+
+        async with client.get(url) as resp:
+            assert resp.status == 404
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["NAME_INVALID"]
+        assert upstream.requests == []
