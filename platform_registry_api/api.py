@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack
 from importlib.metadata import version
@@ -48,6 +49,8 @@ from .upstream_client import UpstreamApiException, UpstreamV2ApiClient
 
 
 logger = logging.getLogger(__name__)
+
+UPLOAD_PATH_RE = re.compile(r"blobs/uploads(/[^/]*)?")
 
 
 V2_APP: AppKey[Application] = AppKey("v2_app")
@@ -216,10 +219,18 @@ class V2Handler:
         path_suffix = request.match_info["path_suffix"]
         if self._is_invalid_repo_name(repo):
             return self._invalid_repo_name_response(repo)
-        is_upload = "blobs/uploads" in path_suffix
+        is_upload = UPLOAD_PATH_RE.fullmatch(path_suffix) is not None
+        invalid_mounted_repo = next(
+            (
+                mounted
+                for mounted in request.query.getall("from", [])
+                if self._is_invalid_repo_name(mounted)
+            ),
+            None,
+        )
+        if invalid_mounted_repo is not None and not is_upload:
+            return self._invalid_repo_name_response(invalid_mounted_repo)
         mounted_repo = request.query.get("from")
-        if mounted_repo and not is_upload and self._is_invalid_repo_name(mounted_repo):
-            return self._invalid_repo_name_response(mounted_repo)
 
         registry_repo = self._upstream_client._registry_repo_name(repo)
         permission = Permission(
@@ -230,7 +241,7 @@ class V2Handler:
 
         drop_mount = False
         if is_upload and mounted_repo:
-            if self._is_invalid_repo_name(mounted_repo):
+            if invalid_mounted_repo is not None:
                 drop_mount = True
             else:
                 registry_mounted_repo = self._upstream_client._registry_repo_name(

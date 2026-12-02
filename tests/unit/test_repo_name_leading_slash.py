@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -60,7 +61,10 @@ class _Upstream:
 
     async def handle(self, request: Request) -> Response:
         self.requests.append(request.path_qs)
-        return Response(status=200, text="{}", content_type="application/json")
+        body = "{}"
+        if request.path.endswith("/tags/list"):
+            body = json.dumps({"name": request.path[4:-10], "tags": ["latest", "v1"]})
+        return Response(status=200, text=body, content_type="application/json")
 
 
 class TestRepoNameLeadingSlash:
@@ -210,4 +214,72 @@ class TestRepoNameLeadingSlash:
             payload = await resp.json()
 
         assert [e["code"] for e in payload["errors"]] == ["NAME_INVALID"]
+        assert upstream.requests == []
+
+    async def test_valid_tags_list_returns_tags(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+    ) -> None:
+        async with client.get("/v2/org/project/img/tags/list") as resp:
+            assert resp.status == 200
+            payload = await resp.json()
+
+        assert payload == {"name": "org/project/img", "tags": ["latest", "v1"]}
+        assert upstream.requests == ["/v2/testproject/org/project/img/tags/list"]
+        assert authorization.checked == ["image://test-cluster/org/project/img"]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/v2/org/project/img/blobs/uploads-extra?from=/org/other/img",
+            "/v2/org/project/img/blobs/uploads/uuid/extra?from=/org/other/img",
+            "/v2/org/project/img/blobs/sha256:abc?from=/org/other/img",
+        ],
+    )
+    async def test_from_leading_slash_outside_upload_path_is_invalid_name(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        path: str,
+    ) -> None:
+        async with client.get(path) as resp:
+            assert resp.status == 404
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["NAME_INVALID"]
+        assert upstream.requests == []
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/v2/org/project/img/blobs/uploads?from=/org/other/img",
+            "/v2/org/project/img/blobs/uploads/uuid?from=/org/other/img",
+        ],
+    )
+    async def test_from_leading_slash_on_upload_path_is_dropped(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        path: str,
+    ) -> None:
+        async with client.patch(path) as resp:
+            assert resp.status == 200
+
+        assert len(upstream.requests) == 1
+        assert "from" not in upstream.requests[0]
+
+    @pytest.mark.parametrize(
+        "query", ["from=&from=/org/other/img", "from=org/other/img&from=/bad"]
+    )
+    async def test_every_from_value_is_checked(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        query: str,
+    ) -> None:
+        async with client.get(f"/v2/org/project/img/manifests/latest?{query}") as resp:
+            assert resp.status == 404
+
         assert upstream.requests == []
