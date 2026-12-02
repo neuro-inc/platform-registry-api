@@ -237,6 +237,7 @@ class V2Handler:
 
         drop_mount = (
             not is_upload
+            or not mounted_repos
             or len(mounted_repos) > 1
             or "" in mounted_repos
             or invalid_mounted_repo is not None

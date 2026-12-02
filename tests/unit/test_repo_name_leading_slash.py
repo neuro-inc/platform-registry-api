@@ -291,6 +291,7 @@ class TestRepoNameLeadingSlash:
             "mount=sha256:abc&from=org/other/img&from=/bad",
             "mount=sha256:abc&from=org/other/img&from=org/other/img2",
             "mount=sha256:abc&from=",
+            "mount=sha256:abc",
         ],
     )
     async def test_upload_with_ambiguous_from_is_regular_upload(
