@@ -1,6 +1,7 @@
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
+from urllib.parse import unquote
 
 import aiohttp_remotes
 import pytest
@@ -310,7 +311,6 @@ class TestRepoNameLeadingSlash:
         [
             "blobs/uploads%3Fx=1",
             "blobs/uploads%23x",
-            "blobs/uploads/%2E%2E/uploads",
             "blobs//uploads/",
         ],
     )
@@ -402,7 +402,35 @@ class TestRepoNameLeadingSlash:
             "/v2/testproject/org/project/img/blobs/uploads/?digest=sha256:abc"
         ]
 
-    async def test_form_body_on_chunk_patch_is_proxied(
+    @pytest.mark.parametrize("method", ["POST", "PATCH", "PUT"])
+    @pytest.mark.parametrize(
+        "content_type",
+        [
+            "application/x-www-form-urlencoded",
+            "Application/X-WWW-Form-Urlencoded; charset=utf-8",
+            "MULTIPART/FORM-DATA; boundary=x",
+        ],
+    )
+    async def test_form_body_on_upload_session_is_refused(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        method: str,
+        content_type: str,
+    ) -> None:
+        async with client.request(
+            method,
+            "/v2/org/project/img/blobs/uploads/uuid?digest=sha256:abc",
+            data=b"mount=sha256:abc&from=testproject/org/other/img",
+            headers={"Content-Type": content_type},
+        ) as resp:
+            assert resp.status == 400
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["UNSUPPORTED"]
+        assert upstream.requests == []
+
+    async def test_octet_stream_on_upload_session_is_proxied(
         self,
         client: _TestClient[Request, Application],
         upstream: _Upstream,
@@ -410,12 +438,70 @@ class TestRepoNameLeadingSlash:
         async with client.patch(
             "/v2/org/project/img/blobs/uploads/uuid",
             data=b"chunk",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/octet-stream"},
         ) as resp:
             assert resp.status == 200
 
         assert upstream.requests == [
             "/v2/testproject/org/project/img/blobs/uploads/uuid"
+        ]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/v2/org/project/img/blobs/uploads/%2E%2E/uploads",
+            "/v2/org/project/img/blobs/uploads/%2e%2e",
+            "/v2/org/project/img/blobs/uploads/%252E%252E/x",
+            "/v2/org/project/img/blobs/uploads/%2E",
+            "/v2/org/project/img/blobs/uploads/%25252E%25252E/x",
+            "/v2/org/%2E%2E/img/blobs/uploads/",
+            "/v2/org/%252E%252E/img/tags/list",
+        ],
+    )
+    async def test_dot_segment_is_invalid_name(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+        path: str,
+    ) -> None:
+        async with client.post(URL(path, encoded=True)) as resp:
+            assert resp.status == 404
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["NAME_INVALID"]
+        assert upstream.requests == []
+        assert authorization.checked == []
+
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "blobs/uploads",
+            "blobs/uploads/",
+            "blobs/uploads/uuid",
+            "blobs/uploads%3Fx=1",
+            "blobs/uploads%23x",
+            "blobs//uploads/",
+            "blobs/uploads/a%3Fb",
+            "manifests/latest",
+            "manifests/sha256:abc",
+            "blobs/sha256:abc",
+            "tags/list",
+        ],
+    )
+    async def test_classified_suffix_is_the_upstream_path(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        suffix: str,
+    ) -> None:
+        url = URL(f"/v2/org/project/img/{suffix}", encoded=True)
+
+        async with client.get(url) as resp:
+            assert resp.status == 200
+
+        assert [r.partition("?")[0] for r in upstream.requests] == [
+            f"/v2/testproject/org/project/img/{URL(unquote(suffix)).path}"
         ]
 
     async def test_mount_on_non_upload_is_dropped_when_source_readable(
@@ -453,3 +539,34 @@ class TestRepoNameLeadingSlash:
             "image://test-cluster/org/project/img",
             "image://test-cluster/org/other/img",
         ]
+
+    @pytest.mark.parametrize(
+        ("path", "upstream_path"),
+        [
+            (
+                "/v2/org/project/img/blobs/x/../uploads/",
+                "/v2/testproject/org/project/img/blobs/uploads/",
+            ),
+            (
+                "/v2/org/project/img/blobs/uploads/./x",
+                "/v2/testproject/org/project/img/blobs/uploads/x",
+            ),
+            (
+                "/v2/org/project/./img/manifests/latest",
+                "/v2/testproject/org/project/img/manifests/latest",
+            ),
+        ],
+    )
+    async def test_raw_dot_segment_is_resolved_before_routing(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+        path: str,
+        upstream_path: str,
+    ) -> None:
+        async with client.get(URL(path, encoded=True)) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == [upstream_path]
+        assert authorization.checked == ["image://test-cluster/org/project/img"]

@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack
 from importlib.metadata import version
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import unquote
 
 import aiohttp.web
 import aiohttp_remotes
@@ -52,7 +53,6 @@ from .upstream_client import UpstreamApiException, UpstreamV2ApiClient
 logger = logging.getLogger(__name__)
 
 UPLOAD_PATH_RE = re.compile(r"blobs/uploads(/[^/]*)?")
-UPLOAD_START_PATH_RE = re.compile(r"blobs/uploads/?")
 FORM_CONTENT_TYPES = frozenset(
     {"application/x-www-form-urlencoded", "multipart/form-data"}
 )
@@ -209,10 +209,23 @@ class V2Handler:
             },
         )
 
+    def _has_dot_segment(self, value: str) -> bool:
+        candidates = {value, URL(value).path}
+        for _ in range(3):
+            value = unquote(value)
+            candidates.update((value, URL(value).path))
+        return any(
+            segment in (".", "..")
+            for candidate in candidates
+            for segment in candidate.split("/")
+        )
+
     def _is_invalid_repo_name(self, repo: str) -> bool:
-        return repo.startswith("/") or self._upstream_client._registry_repo_name(
-            repo
-        ).startswith("/")
+        return (
+            repo.startswith("/")
+            or self._upstream_client._registry_repo_name(repo).startswith("/")
+            or self._has_dot_segment(repo)
+        )
 
     async def handle_repo_tags_list(self, request: Request) -> Response:
         await self._get_user_from_request(request)
@@ -238,6 +251,8 @@ class V2Handler:
         path_suffix = request.match_info["path_suffix"]
         if self._is_invalid_repo_name(repo):
             return self._invalid_repo_name_response(repo)
+        if self._has_dot_segment(path_suffix):
+            return self._invalid_repo_name_response(repo)
         upstream_suffix_path = URL(path_suffix).path
         is_upload = UPLOAD_PATH_RE.fullmatch(upstream_suffix_path) is not None
         mounted_repos = request.query.getall("from", [])
@@ -254,11 +269,7 @@ class V2Handler:
         )
         await self._check_user_permissions(request, [permission])
 
-        if (
-            request.method == METH_POST
-            and UPLOAD_START_PATH_RE.fullmatch(upstream_suffix_path)
-            and request.content_type in FORM_CONTENT_TYPES
-        ):
+        if is_upload and request.content_type in FORM_CONTENT_TYPES:
             return self._form_upload_start_response()
 
         drop_mount = (
