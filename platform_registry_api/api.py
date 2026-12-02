@@ -210,10 +210,14 @@ class V2Handler:
         )
 
     def _has_dot_segment(self, value: str) -> bool:
-        candidates = {value, URL(value).path}
-        for _ in range(3):
-            value = unquote(value)
-            candidates.update((value, URL(value).path))
+        candidates = {value}
+        try:
+            candidates.add(URL(value).path)
+            for _ in range(3):
+                value = unquote(value)
+                candidates.update((value, URL(value).path))
+        except ValueError:
+            return True
         return any(
             segment in (".", "..")
             for candidate in candidates

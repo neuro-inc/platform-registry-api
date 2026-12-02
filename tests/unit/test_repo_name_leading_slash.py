@@ -570,3 +570,73 @@ class TestRepoNameLeadingSlash:
 
         assert upstream.requests == [upstream_path]
         assert authorization.checked == ["image://test-cluster/org/project/img"]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/v2/http%3A%2F%2F%5B/img/tags/list",
+            "/v2/http%3A%2F%2F%5B/img/manifests/latest",
+            "/v2/http%3A%2F%2F%5B/img/blobs/uploads/",
+        ],
+    )
+    async def test_unparsable_repo_is_invalid_name(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+        path: str,
+    ) -> None:
+        async with client.post(URL(path, encoded=True)) as resp:
+            assert resp.status == 404
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["NAME_INVALID"]
+        assert upstream.requests == []
+        assert authorization.checked == []
+
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "blobs/uploads/http:%2F%2F%5B",
+            "blobs/uploads/%252F%252F%255B",
+            "blobs/uploads/%25252F%25252F%25255B",
+        ],
+    )
+    async def test_unparsable_suffix_is_not_a_server_error(
+        self,
+        client: _TestClient[Request, Application],
+        suffix: str,
+    ) -> None:
+        url = URL(f"/v2/org/project/img/{suffix}", encoded=True)
+
+        async with client.post(url) as resp:
+            assert resp.status < 500
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "from=http%3A%2F%2F%5B",
+            "from=%2F%2F%5B",
+            "from=org/other/img&from=http%3A%2F%2F%5B",
+        ],
+    )
+    @pytest.mark.parametrize("suffix", ["blobs/uploads/", "manifests/latest"])
+    async def test_unparsable_from_is_not_a_server_error(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        suffix: str,
+        query: str,
+    ) -> None:
+        url = URL(
+            f"/v2/org/project/img/{suffix}?mount=sha256:abc&{query}", encoded=True
+        )
+
+        async with client.post(url) as resp:
+            if suffix == "manifests/latest":
+                assert resp.status == 404
+            else:
+                assert resp.status == 200
+                assert upstream.requests == [
+                    "/v2/testproject/org/project/img/blobs/uploads/"
+                ]
