@@ -577,6 +577,9 @@ class TestRepoNameLeadingSlash:
             "/v2/http%3A%2F%2F%5B/img/tags/list",
             "/v2/http%3A%2F%2F%5B/img/manifests/latest",
             "/v2/http%3A%2F%2F%5B/img/blobs/uploads/",
+            "/v2/p%3A%2F%2F%5B%5D%40/img/tags/list",
+            "/v2/p%3A%2F%2F%5B%5D%40/img/manifests/latest",
+            "/v2/%2F%2F%5Bv1.x%5D%40%40/img/tags/list",
         ],
     )
     async def test_unparsable_repo_is_invalid_name(
@@ -586,7 +589,7 @@ class TestRepoNameLeadingSlash:
         authorization: _AuthorizationPolicy,
         path: str,
     ) -> None:
-        async with client.post(URL(path, encoded=True)) as resp:
+        async with client.get(URL(path, encoded=True)) as resp:
             assert resp.status == 404
             payload = await resp.json()
 
@@ -617,6 +620,9 @@ class TestRepoNameLeadingSlash:
         [
             "from=http%3A%2F%2F%5B",
             "from=%2F%2F%5B",
+            "from=p%3A%2F%2F%5B%5D%40",
+            "from=%2F%2F%5Bv1.x%5D%40%40",
+            "from=org/other/img&from=p%3A%2F%2F%5B%5D%40",
             "from=org/other/img&from=http%3A%2F%2F%5B",
         ],
     )

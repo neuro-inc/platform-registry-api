@@ -216,7 +216,7 @@ class V2Handler:
             for _ in range(3):
                 value = unquote(value)
                 candidates.update((value, URL(value).path))
-        except ValueError:
+        except Exception:
             return True
         return any(
             segment in (".", "..")
