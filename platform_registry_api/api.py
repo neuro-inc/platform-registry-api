@@ -1,10 +1,12 @@
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack
 from importlib.metadata import version
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import unquote
 
 import aiohttp.web
 import aiohttp_remotes
@@ -37,6 +39,7 @@ from neuro_logging import (
     trace,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
+from yarl import URL
 
 from platform_registry_api.project_deleter import ProjectDeleter
 
@@ -48,6 +51,11 @@ from .upstream_client import UpstreamApiException, UpstreamV2ApiClient
 
 
 logger = logging.getLogger(__name__)
+
+UPLOAD_PATH_RE = re.compile(r"blobs/uploads(/[^/]*)?")
+FORM_CONTENT_TYPES = frozenset(
+    {"application/x-www-form-urlencoded", "multipart/form-data"}
+)
 
 
 V2_APP: AppKey[Application] = AppKey("v2_app")
@@ -173,9 +181,61 @@ class V2Handler:
         except UpstreamApiException as e:
             return self._upstream_exc_to_response(e)
 
+    def _invalid_repo_name_response(self, repo: str) -> Response:
+        return json_response(
+            status=404,
+            data={
+                "errors": [
+                    {
+                        "code": "NAME_INVALID",
+                        "message": "Invalid repository name",
+                        "detail": {"name": repo},
+                    }
+                ]
+            },
+        )
+
+    def _form_upload_start_response(self) -> Response:
+        return json_response(
+            status=400,
+            data={
+                "errors": [
+                    {
+                        "code": "UNSUPPORTED",
+                        "message": "Form body is not supported on upload start",
+                        "detail": None,
+                    }
+                ]
+            },
+        )
+
+    def _has_dot_segment(self, value: str) -> bool:
+        candidates = {value}
+        try:
+            candidates.add(URL(value).path)
+            for _ in range(3):
+                value = unquote(value)
+                candidates.update((value, URL(value).path))
+        except Exception:
+            return True
+        return any(
+            segment in (".", "..")
+            for candidate in candidates
+            for segment in candidate.split("/")
+        )
+
+    def _is_invalid_repo_name(self, repo: str) -> bool:
+        return (
+            repo.startswith("/")
+            or self._upstream_client._registry_repo_name(repo).startswith("/")
+            or self._has_dot_segment(repo)
+        )
+
     async def handle_repo_tags_list(self, request: Request) -> Response:
         await self._get_user_from_request(request)
         repo = request.match_info["repo"]
+        if self._is_invalid_repo_name(repo):
+            return self._invalid_repo_name_response(repo)
 
         permission = Permission(
             uri=f"image://{self._config.cluster_name}/{repo}",
@@ -193,6 +253,18 @@ class V2Handler:
         await self._get_user_from_request(request)
         repo = request.match_info["repo"]
         path_suffix = request.match_info["path_suffix"]
+        if self._is_invalid_repo_name(repo):
+            return self._invalid_repo_name_response(repo)
+        if self._has_dot_segment(path_suffix):
+            return self._invalid_repo_name_response(repo)
+        upstream_suffix_path = URL(path_suffix).path
+        is_upload = UPLOAD_PATH_RE.fullmatch(upstream_suffix_path) is not None
+        mounted_repos = request.query.getall("from", [])
+        invalid_mounted_repo = next(
+            (m for m in mounted_repos if self._is_invalid_repo_name(m)), None
+        )
+        if invalid_mounted_repo is not None and not is_upload:
+            return self._invalid_repo_name_response(invalid_mounted_repo)
 
         registry_repo = self._upstream_client._registry_repo_name(repo)
         permission = Permission(
@@ -201,19 +273,27 @@ class V2Handler:
         )
         await self._check_user_permissions(request, [permission])
 
-        drop_mount = False
-        if "blobs/uploads" in path_suffix:
-            if mounted_repo := request.query.get("from"):
-                registry_mounted_repo = self._upstream_client._registry_repo_name(
-                    mounted_repo
-                )
-                mounted_permission = Permission(
-                    uri=f"image://{self._config.cluster_name}/{registry_mounted_repo}",
-                    action="read",
-                )
-                if not await self._has_user_permissions(request, [mounted_permission]):
-                    logger.info("No %s, starting a regular upload", mounted_permission)
-                    drop_mount = True
+        if is_upload and request.content_type in FORM_CONTENT_TYPES:
+            return self._form_upload_start_response()
+
+        drop_mount = (
+            not is_upload
+            or not mounted_repos
+            or len(mounted_repos) > 1
+            or "" in mounted_repos
+            or invalid_mounted_repo is not None
+        )
+        if not drop_mount and mounted_repos:
+            registry_mounted_repo = self._upstream_client._registry_repo_name(
+                mounted_repos[0]
+            )
+            mounted_permission = Permission(
+                uri=f"image://{self._config.cluster_name}/{registry_mounted_repo}",
+                action="read",
+            )
+            if not await self._has_user_permissions(request, [mounted_permission]):
+                logger.info("No %s, starting a regular upload", mounted_permission)
+                drop_mount = True
 
         try:
             return await self._upstream_client.proxy_request(
