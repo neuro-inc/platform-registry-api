@@ -283,3 +283,67 @@ class TestRepoNameLeadingSlash:
             assert resp.status == 404
 
         assert upstream.requests == []
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "mount=sha256:abc&from=&from=/bad",
+            "mount=sha256:abc&from=org/other/img&from=/bad",
+            "mount=sha256:abc&from=org/other/img&from=org/other/img2",
+            "mount=sha256:abc&from=",
+        ],
+    )
+    async def test_upload_with_ambiguous_from_is_regular_upload(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        query: str,
+    ) -> None:
+        async with client.post(f"/v2/org/project/img/blobs/uploads/?{query}") as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == ["/v2/testproject/org/project/img/blobs/uploads/"]
+
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "blobs/uploads%3Fx=1",
+            "blobs/uploads%23x",
+            "blobs/uploads/%2E%2E/uploads",
+            "blobs//uploads/",
+        ],
+    )
+    async def test_mount_is_dropped_when_proxy_path_differs_from_suffix(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+        suffix: str,
+    ) -> None:
+        authorization.denied_actions = {"read"}
+        url = URL(
+            f"/v2/org/project/img/{suffix}?mount=sha256:abc&from=org/other/img",
+            encoded=True,
+        )
+
+        async with client.post(url) as resp:
+            assert resp.status == 200
+
+        assert len(upstream.requests) == 1
+        assert "from=" not in upstream.requests[0]
+        assert "mount=" not in upstream.requests[0]
+
+    async def test_encoded_slash_in_suffix_is_not_routed(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+    ) -> None:
+        url = URL(
+            "/v2/org/project/img/blobs%2Fuploads/?mount=sha256:abc&from=org/other/img",
+            encoded=True,
+        )
+
+        async with client.post(url) as resp:
+            assert resp.status == 404
+
+        assert upstream.requests == []

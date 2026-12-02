@@ -38,6 +38,7 @@ from neuro_logging import (
     trace,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
+from yarl import URL
 
 from platform_registry_api.project_deleter import ProjectDeleter
 
@@ -219,18 +220,13 @@ class V2Handler:
         path_suffix = request.match_info["path_suffix"]
         if self._is_invalid_repo_name(repo):
             return self._invalid_repo_name_response(repo)
-        is_upload = UPLOAD_PATH_RE.fullmatch(path_suffix) is not None
+        is_upload = UPLOAD_PATH_RE.fullmatch(URL(path_suffix).path) is not None
+        mounted_repos = request.query.getall("from", [])
         invalid_mounted_repo = next(
-            (
-                mounted
-                for mounted in request.query.getall("from", [])
-                if self._is_invalid_repo_name(mounted)
-            ),
-            None,
+            (m for m in mounted_repos if self._is_invalid_repo_name(m)), None
         )
         if invalid_mounted_repo is not None and not is_upload:
             return self._invalid_repo_name_response(invalid_mounted_repo)
-        mounted_repo = request.query.get("from")
 
         registry_repo = self._upstream_client._registry_repo_name(repo)
         permission = Permission(
@@ -239,21 +235,23 @@ class V2Handler:
         )
         await self._check_user_permissions(request, [permission])
 
-        drop_mount = False
-        if is_upload and mounted_repo:
-            if invalid_mounted_repo is not None:
+        drop_mount = (
+            not is_upload
+            or len(mounted_repos) > 1
+            or "" in mounted_repos
+            or invalid_mounted_repo is not None
+        )
+        if not drop_mount and mounted_repos:
+            registry_mounted_repo = self._upstream_client._registry_repo_name(
+                mounted_repos[0]
+            )
+            mounted_permission = Permission(
+                uri=f"image://{self._config.cluster_name}/{registry_mounted_repo}",
+                action="read",
+            )
+            if not await self._has_user_permissions(request, [mounted_permission]):
+                logger.info("No %s, starting a regular upload", mounted_permission)
                 drop_mount = True
-            else:
-                registry_mounted_repo = self._upstream_client._registry_repo_name(
-                    mounted_repo
-                )
-                mounted_permission = Permission(
-                    uri=f"image://{self._config.cluster_name}/{registry_mounted_repo}",
-                    action="read",
-                )
-                if not await self._has_user_permissions(request, [mounted_permission]):
-                    logger.info("No %s, starting a regular upload", mounted_permission)
-                    drop_mount = True
 
         try:
             return await self._upstream_client.proxy_request(
