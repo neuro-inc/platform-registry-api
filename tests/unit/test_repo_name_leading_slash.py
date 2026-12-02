@@ -1,0 +1,162 @@
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import aiohttp_remotes
+import pytest
+from aiohttp.test_utils import TestClient as _TestClient, TestServer as _TestServer
+from aiohttp.web import Application, Request, Response
+from aiohttp_security import (
+    AbstractAuthorizationPolicy,
+    AbstractIdentityPolicy,
+    setup as setup_security,
+)
+from yarl import URL
+
+from platform_registry_api.api import UPSTREAM_CLIENT, V2Handler
+from platform_registry_api.config import (
+    AdminClientConfig,
+    AuthConfig,
+    Config,
+    ServerConfig,
+    UpstreamRegistryConfig,
+    UpstreamType,
+)
+from platform_registry_api.upstream_client import UpstreamV2ApiClient
+from tests import _TestClientFactory
+
+
+_TestServerFactory = Callable[[Application], Awaitable[_TestServer]]
+
+
+class _IdentityPolicy(AbstractIdentityPolicy):
+    async def identify(self, request: Request) -> str | None:
+        return "user"
+
+    async def remember(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def forget(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+class _AuthorizationPolicy(AbstractAuthorizationPolicy):
+    def __init__(self) -> None:
+        self.checked: list[str] = []
+
+    async def authorized_userid(self, identity: str) -> str | None:
+        return identity
+
+    async def permits(
+        self, identity: str | None, permission: Any, context: Any = None
+    ) -> bool:
+        self.checked.extend(p.uri for p in context)
+        return True
+
+
+class _Upstream:
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+
+    async def handle(self, request: Request) -> Response:
+        self.requests.append(request.path_qs)
+        return Response(status=200, text="{}", content_type="application/json")
+
+
+class TestRepoNameLeadingSlash:
+    @pytest.fixture
+    def upstream(self) -> _Upstream:
+        return _Upstream()
+
+    @pytest.fixture
+    def authorization(self) -> _AuthorizationPolicy:
+        return _AuthorizationPolicy()
+
+    @pytest.fixture
+    async def client(
+        self,
+        aiohttp_server: _TestServerFactory,
+        aiohttp_client: _TestClientFactory,
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+    ) -> AsyncIterator[_TestClient[Request, Application]]:
+        upstream_app = Application()
+        upstream_app.router.add_route("*", "/v2/{tail:.+}", upstream.handle)
+        upstream_server = await aiohttp_server(upstream_app)
+        config = Config(
+            server=ServerConfig(),
+            upstream_registry=UpstreamRegistryConfig(
+                type=UpstreamType.BASIC,
+                endpoint_url=upstream_server.make_url(""),
+                project="testproject",
+                basic_username="testuser",
+                basic_password="testpassword",
+            ),
+            auth=AuthConfig(server_endpoint_url=None, service_token="token"),
+            admin=AdminClientConfig(endpoint_url=None, token="token"),
+            cluster_name="test-cluster",
+        )
+
+        async with UpstreamV2ApiClient(config=config.upstream_registry) as upstream_client:
+            app = Application()
+            await aiohttp_remotes.setup(app, aiohttp_remotes.XForwardedRelaxed())
+            setup_security(app, _IdentityPolicy(), authorization)
+            v2_app = Application()
+            V2Handler(app=v2_app, config=config).register(v2_app)
+            v2_app[UPSTREAM_CLIENT] = upstream_client
+            app.add_subapp("/v2", v2_app)
+            yield await aiohttp_client(app)
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "//org/project/img/tags/list"),
+            ("GET", "//org/project/img/manifests/latest"),
+            ("PUT", "//org/project/img/manifests/latest"),
+            ("GET", "//org/project/img/blobs/sha256:abc"),
+            ("POST", "//org/project/img/blobs/uploads/"),
+            ("GET", "///org/project/img/tags/list"),
+        ],
+    )
+    async def test_leading_slash_is_invalid_name(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+        method: str,
+        path: str,
+    ) -> None:
+        url = URL("/v2" + path, encoded=True)
+
+        async with client.request(method, url) as resp:
+            assert resp.status == 404
+            payload = await resp.json()
+
+        assert [e["code"] for e in payload["errors"]] == ["NAME_INVALID"]
+        assert upstream.requests == []
+        assert authorization.checked == []
+
+    async def test_valid_name_is_proxied(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+    ) -> None:
+        async with client.get("/v2/org/project/img/manifests/latest") as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == ["/v2/testproject/org/project/img/manifests/latest"]
+        assert authorization.checked == ["image://test-cluster/org/project/img"]
+
+    async def test_mount_from_leading_slash_repo_starts_regular_upload(
+        self,
+        client: _TestClient[Request, Application],
+        upstream: _Upstream,
+        authorization: _AuthorizationPolicy,
+    ) -> None:
+        url = "/v2/org/project/img/blobs/uploads/?mount=sha256:abc&from=/org/other/img"
+
+        async with client.post(url) as resp:
+            assert resp.status == 200
+
+        assert upstream.requests == ["/v2/testproject/org/project/img/blobs/uploads/"]
+        assert authorization.checked == ["image://test-cluster/org/project/img"]

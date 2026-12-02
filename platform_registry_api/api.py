@@ -173,9 +173,25 @@ class V2Handler:
         except UpstreamApiException as e:
             return self._upstream_exc_to_response(e)
 
+    def _invalid_repo_name_response(self, repo: str) -> Response:
+        return json_response(
+            status=404,
+            data={
+                "errors": [
+                    {
+                        "code": "NAME_INVALID",
+                        "message": "Invalid repository name",
+                        "detail": {"name": repo},
+                    }
+                ]
+            },
+        )
+
     async def handle_repo_tags_list(self, request: Request) -> Response:
         await self._get_user_from_request(request)
         repo = request.match_info["repo"]
+        if repo.startswith("/"):
+            return self._invalid_repo_name_response(repo)
 
         permission = Permission(
             uri=f"image://{self._config.cluster_name}/{repo}",
@@ -193,6 +209,8 @@ class V2Handler:
         await self._get_user_from_request(request)
         repo = request.match_info["repo"]
         path_suffix = request.match_info["path_suffix"]
+        if repo.startswith("/"):
+            return self._invalid_repo_name_response(repo)
 
         registry_repo = self._upstream_client._registry_repo_name(repo)
         permission = Permission(
@@ -201,8 +219,8 @@ class V2Handler:
         )
         await self._check_user_permissions(request, [permission])
 
-        drop_mount = False
-        if "blobs/uploads" in path_suffix:
+        drop_mount = request.query.get("from", "").startswith("/")
+        if "blobs/uploads" in path_suffix and not drop_mount:
             if mounted_repo := request.query.get("from"):
                 registry_mounted_repo = self._upstream_client._registry_repo_name(
                     mounted_repo
