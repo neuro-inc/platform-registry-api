@@ -1,14 +1,13 @@
 .PHONY: all test clean
 all test clean:
 
-# The Poetry that runs `poetry lock` must be the one the poetry-lock hook pins,
-# or the two rewrite each other's lock file and lint fails.
-POETRY_VERSION := $(shell awk '/python-poetry\/poetry/{f=1} f && /rev:/{gsub(/[^0-9.]/,"",$$2); print $$2; exit}' .pre-commit-config.yaml)
+POETRY_VERSION := $(shell python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["poetry"]["requires-poetry"].removeprefix("=="))')
 
 .PHONY: install-poetry
 install-poetry:
-	python3 -m pip install -U pipx
-	pipx install "poetry==$(POETRY_VERSION)"
+	@if [ "$$(poetry --version 2>/dev/null)" != "Poetry (version $(POETRY_VERSION))" ]; then \
+		python3 -m pip install -U pipx && pipx install "poetry==$(POETRY_VERSION)"; \
+	fi
 
 .PHONY: venv
 venv:
