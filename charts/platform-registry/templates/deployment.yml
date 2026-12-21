@@ -94,6 +94,10 @@ spec:
         {{- end }}
         - name: NP_REGISTRY_UPSTREAM_TYPE
           value: {{ .Values.upstreamRegistry.type | quote }}
+        - name: NP_REGISTRY_UPSTREAM_HARBOR
+          value: {{ .Values.upstreamRegistry.harbor | quote }}
+        - name: NP_REGISTRY_UPSTREAM_SCAN_CONCURRENCY
+          value: {{ .Values.upstreamRegistry.scanConcurrency | quote }}
         - name: NP_REGISTRY_UPSTREAM_URL
           value: {{ .Values.upstreamRegistry.url | quote }}
         - name: NP_REGISTRY_UPSTREAM_PROJECT

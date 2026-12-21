@@ -23,6 +23,8 @@ platform:
   token: {}
 
 upstreamRegistry:
+  harbor: false
+  scanConcurrency: 4
   type: ""
   url: ""
   region: us-east-1

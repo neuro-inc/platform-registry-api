@@ -58,6 +58,8 @@ class UpstreamRegistryConfig:
 
     # https://github.com/docker/distribution/blob/dcfe05ce6cff995f419f8df37b59987257ffb8c1/registry/handlers/catalog.go#L16
     max_catalog_entries: int = 1000
+    is_harbor: bool = False
+    scan_concurrency: int = 4
 
     @property
     def is_basic(self) -> bool:
@@ -139,6 +141,12 @@ class EnvironConfigFactory:
                     "NP_REGISTRY_UPSTREAM_TOKEN_REPO_SCOPE_ACTIONS"
                 ]
         if upstream_type == UpstreamType.BASIC:
+            upstream["is_harbor"] = (
+                self._environ.get("NP_REGISTRY_UPSTREAM_HARBOR", "").lower() == "true"
+            )
+            upstream["scan_concurrency"] = int(
+                self._environ.get("NP_REGISTRY_UPSTREAM_SCAN_CONCURRENCY", "4")
+            )
             basic_username = self._environ.get("NP_REGISTRY_UPSTREAM_BASIC_USERNAME")
             if basic_username is not None:
                 upstream["basic_username"] = basic_username
