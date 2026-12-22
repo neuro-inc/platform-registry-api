@@ -1,9 +1,11 @@
 import asyncio
+import json
 import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator, Sequence
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
+from urllib.parse import quote
 
 import aiohttp
 from aiohttp.web import HTTPBadRequest, Request, StreamResponse
@@ -12,7 +14,12 @@ from yarl import URL
 
 from .auth_strategies import AbstractAuthStrategy, BasicAuthStrategy, OAuthStrategy
 from .config import UpstreamRegistryConfig
+from .scans import Artifact, artifact_page
 
+
+MAX_HARBOR_BYTES = 16 * 1024 * 1024
+MAX_HARBOR_PAGES = 100
+MAX_SCAN_TAGS = 10000
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +57,9 @@ class UpstreamV2ApiClient:
         )  # Ensure slash at the end
 
         self._sem = asyncio.Semaphore(5)
+        if config.scan_concurrency < 1:
+            raise ValueError("Scan concurrency must be positive")
+        self._scan_sem = asyncio.Semaphore(config.scan_concurrency)
         self._sock_connect_timeout_s = config.sock_connect_timeout_s
         self._sock_read_timeout_s = config.sock_read_timeout_s
         self._config = config
@@ -155,6 +165,124 @@ class UpstreamV2ApiClient:
 
     async def auth_headers(self, scopes: Sequence[str] = ()) -> dict[str, str]:
         return await self._auth_strategy.get_headers(scopes)
+
+    def _harbor_project_url(self) -> URL:
+        project = self._config.project
+        if not project or "/" in project or project in {".", ".."}:
+            raise ValueError("Invalid Harbor project")
+        return self._url / "api/v2.0/projects" / project
+
+    def _harbor_artifacts_url(self, repo: str) -> URL:
+        name = f"{self._config.repo}/{repo}" if self._config.repo else repo
+        return (
+            self._harbor_project_url()
+            / "repositories"
+            / quote(name, safe="")
+            / "artifacts"
+        )
+
+    async def _harbor_get(
+        self, url: URL, *, allow_empty: bool = False
+    ) -> tuple[Any, int | None]:
+        timeout = aiohttp.ClientTimeout(
+            total=30,
+            sock_connect=self._sock_connect_timeout_s,
+            sock_read=self._sock_read_timeout_s,
+        )
+        headers = await self.auth_headers()
+        async with (
+            self._scan_sem,
+            self._client.get(
+                url,
+                headers={**headers, "Accept-Encoding": "identity"},
+                auto_decompress=False,
+                allow_redirects=False,
+                raise_for_status=False,
+                timeout=timeout,
+            ) as resp,
+        ):
+            if resp.status == 204 and allow_empty:
+                return None, None
+            if resp.status != 200:
+                raise UpstreamApiException(code=resp.status, message="Harbor error")
+            body = bytearray()
+            async for chunk in resp.content.iter_chunked(65536):
+                if len(body) + len(chunk) > MAX_HARBOR_BYTES:
+                    raise ValueError("Harbor response too large")
+                body.extend(chunk)
+            total = resp.headers.get("X-Total-Count")
+            data = await asyncio.to_thread(json.loads, body)
+            if data is None:
+                raise ValueError("Empty Harbor response")
+            return data, int(total) if total is not None else None
+
+    async def harbor_scanner_enabled(self) -> bool:
+        try:
+            scanner, _ = await self._harbor_get(
+                self._harbor_project_url() / "scanner", allow_empty=True
+            )
+        except UpstreamApiException as exc:
+            if exc.code == 404:
+                return False
+            raise
+        if scanner is None:
+            return False
+        if (
+            not isinstance(scanner, dict)
+            or not isinstance(scanner.get("name"), str)
+            or not scanner["name"]
+        ):
+            raise ValueError("Invalid scanner")
+        return True
+
+    async def harbor_scan_tags(self, repo: str) -> list[dict[str, Any]]:
+        url = self._harbor_artifacts_url(repo)
+        page_size = 100
+        seen = 0
+        tags: list[dict[str, Any]] = []
+        for page in range(1, MAX_HARBOR_PAGES + 1):
+            data, total = await self._harbor_get(
+                url.with_query(
+                    with_scan_overview="true",
+                    with_tag="true",
+                    page=page,
+                    page_size=page_size,
+                )
+            )
+            count, rows = await asyncio.to_thread(
+                artifact_page, data, page_size, MAX_SCAN_TAGS - len(tags)
+            )
+            tags.extend(rows)
+            seen += count
+            if total is None:
+                if count < page_size:
+                    return tags
+            elif seen == total:
+                return tags
+            elif not count or seen > total:
+                raise ValueError("Inconsistent Harbor pagination")
+        raise ValueError("Too many Harbor pages")
+
+    async def harbor_vulnerabilities(self, repo: str, tag: str) -> dict[str, Any]:
+        url = self._harbor_artifacts_url(repo) / tag / "additions/vulnerabilities"
+        report, _ = await self._harbor_get(url)
+        if not isinstance(report, dict):
+            raise ValueError("Invalid vulnerability report")
+        return report
+
+    async def harbor_missing_code(self, repo: str, tag: str) -> str:
+        url = self._harbor_artifacts_url(repo)
+        try:
+            artifact, _ = await self._harbor_get(url / tag)
+            if not Artifact.model_validate(artifact).digest:
+                raise ValueError("Missing digest")
+        except UpstreamApiException as exc:
+            if exc.code != 404:
+                raise
+            data, _ = await self._harbor_get(url.with_query(page=1, page_size=1))
+            await asyncio.to_thread(artifact_page, data, 1, MAX_SCAN_TAGS)
+            return "tag_not_found"
+        return "report_not_found"
 
     async def v2(self) -> dict[str, str]:
         headers = await self.auth_headers()
