@@ -131,7 +131,7 @@ async def client(
             config_basic.upstream_registry,
             endpoint_url=url,
             project="neuro",
-            is_harbor=harbor.enabled,
+            scan_enabled=harbor.enabled,
             scan_concurrency=harbor.concurrency,
         ),
     )
@@ -317,10 +317,10 @@ def test_harbor_config() -> None:
         "NP_REGISTRY_UPSTREAM_URL": "https://harbor",
         "NP_REGISTRY_UPSTREAM_PROJECT": "neuro",
     }
-    assert not EnvironConfigFactory(env).create_upstream_registry().is_harbor
-    env["NP_REGISTRY_UPSTREAM_HARBOR"] = "true"
+    assert not EnvironConfigFactory(env).create_upstream_registry().scan_enabled
+    env["NP_REGISTRY_UPSTREAM_SCAN_ENABLED"] = "true"
     config = EnvironConfigFactory(env).create_upstream_registry()
-    assert config.is_harbor
+    assert config.scan_enabled
     assert config.scan_concurrency == 4
     env["NP_REGISTRY_UPSTREAM_SCAN_CONCURRENCY"] = "2"
     assert EnvironConfigFactory(env).create_upstream_registry().scan_concurrency == 2

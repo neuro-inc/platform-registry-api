@@ -339,6 +339,7 @@ class V2Handler(RegistryHandler):
 
 SCAN_TIMEOUT = 30.0
 REPO_COMPONENT = re.compile(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*")
+REPO_ROUTE_PATTERN = "{repo:(?s:.*)}"
 
 
 class ScanQueryParams(BaseModel):
@@ -399,10 +400,10 @@ class ScanHandler(RegistryHandler):
         app.add_routes(
             (
                 aiohttp.web.get(
-                    r"/images/{repo:(?s:.*)}/scan", self.handle_scan, name="scan"
+                    f"/images/{REPO_ROUTE_PATTERN}/scan", self.handle_scan, name="scan"
                 ),
                 aiohttp.web.get(
-                    r"/images/{repo:(?s:.*)}/tags/{tag:[^/]*}/vulnerabilities",
+                    f"/images/{REPO_ROUTE_PATTERN}/tags/{{tag:[^/]*}}/vulnerabilities",
                     self.handle_vulnerabilities,
                     name="vulnerabilities",
                 ),
@@ -412,7 +413,7 @@ class ScanHandler(RegistryHandler):
     async def _authorize(self, request: Request) -> str:
         if not (
             self._upstream_registry_config.is_basic
-            and self._upstream_registry_config.is_harbor
+            and self._upstream_registry_config.scan_enabled
         ):
             raise aiohttp.web.HTTPNotFound(reason="scan_not_supported")
         if (
