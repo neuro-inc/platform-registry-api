@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 
 import pytest
+from neuro_auth_client import AuthClient, Permission
 from yarl import URL
 
 from platform_registry_api.api import create_app
@@ -245,3 +246,54 @@ class TestV2Api:
             assert resp.status == 202, await resp.text()
             location_url = URL(resp.headers["Location"])
             assert location_url.scheme == "https"
+
+    @pytest.mark.parametrize(
+        ("method", "suffix"),
+        [
+            ("GET", "tags/list"),
+            ("GET", "manifests/latest"),
+            ("POST", "blobs/uploads/"),
+            ("PATCH", "blobs/uploads/uuid"),
+            ("PUT", "manifests/latest"),
+            ("DELETE", "manifests/latest"),
+        ],
+    )
+    async def test_project_permissions(
+        self,
+        aiohttp_client: _TestClientFactory,
+        config: Config,
+        regular_user_factory: Callable[[], Awaitable[_User]],
+        auth_client: AuthClient,
+        method: str,
+        suffix: str,
+    ) -> None:
+        user = await regular_user_factory()
+        cluster = config.cluster_name
+        await auth_client.grant_user_permissions(
+            user.name,
+            [
+                Permission(uri=f"image://{cluster}/other/a", action="manage"),
+                Permission(uri="image://other/other/b", action="manage"),
+                Permission(uri=f"image://{cluster}/other/reader", action="read"),
+            ],
+        )
+        client = await aiohttp_client(await create_app(config))
+        headers = user.get_auth_headers()
+        for granted in ("other/a/img", "other/reader/img"):
+            async with client.get(f"/v2/{granted}/tags/list", headers=headers) as resp:
+                assert resp.status == 404, await resp.text()
+                payload = await resp.json()
+                assert payload["errors"][0]["code"] == "NAME_UNKNOWN"
+        async with client.post(
+            "/v2/other/a/img/blobs/uploads/", headers=headers
+        ) as resp:
+            assert resp.status == 202, await resp.text()
+        async with client.request(
+            method, f"/v2/other/b/img/{suffix}", headers=headers
+        ) as resp:
+            assert resp.status == 403
+        if method != "GET":
+            async with client.request(
+                method, f"/v2/other/reader/img/{suffix}", headers=headers
+            ) as resp:
+                assert resp.status == 403
