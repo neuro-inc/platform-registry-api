@@ -1,0 +1,80 @@
+image:
+  repository: "ghcr.io/neuro-inc/platformregistryapi"
+  tag: "27.1.0-dev.53165517244"
+
+imagePullSecrets: []
+
+replicas: 2
+
+securityContext:
+  enabled: false
+  runAsUser: 1001
+  runAsGroup: 1001
+  fsGroup: 1001
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  fsGroupChangePolicy: "OnRootMismatch"
+
+platform:
+  clusterName: ""
+  authUrl: ""
+  adminUrl: http://platform-admin:8080/apis/admin/v1
+  eventsUrl: http://platform-events:8080/apis/events
+  token: {}
+
+upstreamRegistry:
+  harbor: false
+  scanConcurrency: 4
+  type: ""
+  url: ""
+  region: us-east-1
+  catalogScope: ""
+  repositoryScopeActions: ""
+  maxCatalogEntries: ""
+  project: ""
+  repo: ""
+  tokenUrl: ""
+  tokenService: ""
+  tokenUsername: {}
+  tokenPassword: {}
+  basicUsername: {}
+  basicPassword: {}
+
+resources:
+  requests:
+    cpu: "0.1"
+    memory: "100Mi"
+  limits:
+    cpu: "1"
+    memory: "1Gi"
+
+secrets: []
+
+externalSecrets: []
+  # - name: platform-admin-secret
+  #   secretStoreName: vault-backend
+  #   secretStoreKind: ClusterSecretStore
+  #   data:
+  #     DATABASE_URL:
+  #       key: kv-v2/platform
+  #       property: DATABASE_URL
+  #     API_KEY:
+  #       key: kv-v2/platform
+  #       property: API_KEY
+
+ingress:
+  enabled: false
+  ingressClassName: ""
+  hosts: []
+  annotations: {}
+
+service:
+  annotations: {}
+
+sentry:
+  dsn: ""
+  clusterName: ""
+  appName: platform-registry
+  sampleRate: 0.002
+
+priorityClassName: ""

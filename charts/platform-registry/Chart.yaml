@@ -1,0 +1,9 @@
+apiVersion: v2
+appVersion: 27.1.0-dev.53165517244
+dependencies:
+- name: k8s-resources
+  repository: https://neuro-inc.github.io/helm-charts
+  version: 1.0.1
+description: A Helm chart for platform-registry service
+name: platform-registry
+version: 27.1.0-dev.53165517244
